@@ -1,0 +1,5 @@
+order_id,region,amount
+A101,east,12.50
+A102,,9.90
+A103,west
+A104,north,18.00

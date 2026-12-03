@@ -4,7 +4,9 @@ function createCsvReader() {
   const separators = [",", ";", "\t", "|"];
   const previewRows = 9;
   const previewColumns = 10;
-  const detailLimit = 20;
+  const issuePageSize = 20;
+  const issueColumnLimit = 20;
+  const reportByteLimit = 64 * 1024 * 1024;
   const sampleRecords = 20;
   const inputLimit = 10 * 1024 * 1024;
 
@@ -145,67 +147,161 @@ function createCsvReader() {
     return choices[0];
   }
 
-  function inspect(text, separator) {
+  function previewRecord({ line, cells }, affectedColumns = []) {
+    const selected = new Set(affectedColumns.slice(0, previewColumns - 1));
+    for (let column = 1; column <= cells.length && selected.size < previewColumns; column += 1) {
+      selected.add(column);
+    }
+    const columns = Array.from(selected).sort((a, b) => a - b);
+    let croppedValues = false;
+    const visible = columns.map((column) => {
+      const cell = cells[column - 1];
+      if (cell.length <= 180) return cell;
+      croppedValues = true;
+      return cell.slice(0, 180).replace(/[\ud800-\udbff]$/, "") + "…";
+    });
+    return { line, cells: visible, columns, totalColumns: cells.length, croppedValues };
+  }
+
+  function* blankColumns(cells) {
+    for (let index = 0; index < cells.length; index += 1) {
+      if (!cells[index].trim()) yield index + 1;
+    }
+  }
+
+  function* findings(text, separator, visitRecord) {
     const input = records(text, separator);
     const header = input.next().value;
-    const report = {
-      rows: 0, columns: header?.cells.length ?? 0, widest: 0, issueCount: 0,
-      issues: [], preview: [], croppedValues: false, hasHeader: Boolean(header?.cells.length),
-    };
-
-    function addIssue(issue) {
-      report.issueCount += 1;
-      if (report.issues.length < detailLimit) report.issues.push(issue);
+    if (!header?.cells.length) {
+      yield { issue: { line: 1, code: "missingHeader" } };
+      return;
     }
-
-    function addPreview({ line, cells }) {
-      report.widest = Math.max(report.widest, cells.length);
-      if (report.preview.length >= previewRows) return;
-      const visible = cells.slice(0, previewColumns).map((cell) => {
-        if (cell.length <= 180) return cell;
-        report.croppedValues = true;
-        return cell.slice(0, 180).replace(/[\ud800-\udbff]$/, "") + "…";
-      });
-      report.preview.push({ line, cells: visible });
-    }
-
-    if (!report.hasHeader) {
-      addIssue({ line: 1, code: "missingHeader" });
-      return report;
-    }
-    addPreview(header);
+    visitRecord?.(header, true);
 
     const names = new Map();
-    header.cells.forEach((cell, index) => {
-      const name = cell.trim();
+    for (const [index, cell] of header.cells.entries()) {
       const column = index + 1;
-      if (!name) addIssue({ line: 1, code: "blankHeader", column });
-      else if (names.has(name)) addIssue({ line: 1, code: "duplicateHeader", first: names.get(name), column });
-      else names.set(name, column);
-    });
+      const name = cell.trim();
+      if (!name) {
+        yield { issue: { line: header.line, code: "blankHeader", column }, row: header };
+      } else if (names.has(name)) {
+        yield { issue: { line: header.line, code: "duplicateHeader", first: names.get(name), column }, row: header };
+      } else names.set(name, column);
+    }
 
+    const width = header.cells.length;
     for (const row of input) {
-      report.rows += 1;
-      addPreview(row);
-      if (row.cells.length !== report.columns) {
-        addIssue({ line: row.line, code: "rowWidth", expected: report.columns, actual: row.cells.length });
+      visitRecord?.(row, false);
+      if (row.cells.length !== width) {
+        yield { issue: { line: row.line, code: "rowWidth", expected: width, actual: row.cells.length }, row };
         continue;
       }
-      const blank = [];
-      let blankCount = 0;
-      row.cells.forEach((cell, index) => {
-        if (cell.trim()) return;
-        blankCount += 1;
-        if (blank.length < detailLimit) blank.push(index + 1);
-      });
-      if (blankCount) {
-        addIssue({ line: row.line, code: "blankCells", columns: blank, count: blankCount });
+      const columns = [];
+      let count = 0;
+      for (const column of blankColumns(row.cells)) {
+        count += 1;
+        if (columns.length < issueColumnLimit) columns.push(column);
       }
+      if (count) yield { issue: { line: row.line, code: "blankCells", columns, count }, row };
+    }
+  }
+
+  function issueDetail(issue, row) {
+    if (!row) return issue;
+    const affected = issue.columns ?? [issue.first, issue.column].filter(Boolean);
+    return { ...issue, record: previewRecord(row, affected) };
+  }
+
+  function inspect(text, separator) {
+    const report = {
+      rows: 0, columns: 0, widest: 0, issueCount: 0, issueCounts: {},
+      issues: [], preview: [], croppedValues: false, hasHeader: false,
+    };
+
+    function addRecord(row, isHeader) {
+      if (isHeader) {
+        report.hasHeader = true;
+        report.columns = row.cells.length;
+      } else report.rows += 1;
+      report.widest = Math.max(report.widest, row.cells.length);
+      if (report.preview.length < previewRows) {
+        const visible = previewRecord(row);
+        report.preview.push(visible);
+        report.croppedValues ||= visible.croppedValues;
+      }
+    }
+
+    for (const { issue, row } of findings(text, separator, addRecord)) {
+      report.issueCount += 1;
+      report.issueCounts[issue.code] = (report.issueCounts[issue.code] ?? 0) + 1;
+      if (report.issues.length < issuePageSize) report.issues.push(issueDetail(issue, row));
     }
     return report;
   }
 
-  return { CsvError, decode, guessSeparator, inspect, records, inputLimit };
+  function issuePage(text, separator, filter, offset) {
+    const issues = [];
+    let matched = 0;
+    for (const { issue, row } of findings(text, separator)) {
+      if (filter !== "all" && issue.code !== filter) continue;
+      if (matched++ < offset) continue;
+      issues.push(issueDetail(issue, row));
+      if (issues.length === issuePageSize) break;
+    }
+    return issues;
+  }
+
+  function columnRanges(positions) {
+    const ranges = [];
+    let first;
+    let last;
+    const addRange = () => ranges.push(first === last ? String(first) : first + "–" + last);
+    for (const position of positions) {
+      if (first === undefined) first = position;
+      else if (position !== last + 1) {
+        addRange();
+        first = position;
+      }
+      last = position;
+    }
+    if (first !== undefined) addRange();
+    return ranges.join(", ");
+  }
+
+  function csvLine(fields) {
+    return fields.map((field) => {
+      const value = String(field ?? "");
+      return /[",\r\n]/.test(value) ? '"' + value.replaceAll('"', '""') + '"' : value;
+    }).join(",") + "\r\n";
+  }
+
+  function issueReport(text, separator, filter, { headings, names }) {
+    const encoder = new TextEncoder();
+    const chunks = [];
+    let bytes = 0;
+    let pending = "\uFEFF" + csvLine(headings);
+
+    function flush() {
+      const chunk = encoder.encode(pending);
+      bytes += chunk.length;
+      if (bytes > reportByteLimit) throw new CsvError("issueReportSize");
+      chunks.push(chunk);
+      pending = "";
+    }
+
+    for (const { issue, row } of findings(text, separator)) {
+      if (filter !== "all" && issue.code !== filter) continue;
+      let columns = issue.column;
+      if (issue.code === "blankCells") columns = columnRanges(blankColumns(row.cells));
+      else if (issue.code === "duplicateHeader") columns = columnRanges([issue.first, issue.column]);
+      pending += csvLine([issue.line, names[issue.code], columns, issue.expected, issue.actual]);
+      if (pending.length >= 64 * 1024) flush();
+    }
+    if (pending) flush();
+    return new Blob(chunks, { type: "text/csv;charset=utf-8" });
+  }
+
+  return { CsvError, decode, guessSeparator, inspect, records, inputLimit, issuePage, issuePageSize, issueReport };
 }
 
 if (typeof module !== "undefined" && module.exports) module.exports = createCsvReader;

@@ -93,8 +93,18 @@
         </section>
         <section class="panel result-card" aria-labelledby="issues-heading">
           <h3 id="issues-heading" data-label="issues">Issues</h3>
+          <div id="issue-tools" class="issue-tools" hidden>
+            <label for="issue-filter" data-label="issueType">Issue type</label>
+            <select id="issue-filter"></select>
+            <button id="download-issues" type="button" data-label="downloadIssues">Download issue CSV</button>
+          </div>
           <ol id="issue-list" class="issue-list" hidden></ol>
-          <p id="issue-summary" class="muted"></p>
+          <p id="issue-summary" class="muted" role="status"></p>
+          <div id="issue-pages" class="issue-pages" hidden>
+            <button id="issue-prev" type="button" data-label="previous">Previous</button>
+            <button id="issue-next" type="button" data-label="next">Next</button>
+          </div>
+          <p id="issue-export-status" class="status" role="status"></p>
         </section>
       </div>
     </section>

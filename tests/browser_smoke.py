@@ -1,5 +1,6 @@
 """Exercise the browser UI and generated workbook with synthetic CSV data."""
 
+import csv
 import os
 import unittest
 from functools import partial
@@ -132,6 +133,44 @@ class BrowserSmokeTests(unittest.TestCase):
         self.page.get_by_role("button", name="English").click()
         expect(self.page.get_by_role("heading", name="Check a CSV file")).to_be_visible()
         expect(self.page.get_by_role("button", name="Download Excel")).to_be_enabled()
+
+    def test_issue_pages_expand_source_records_and_export_all_filtered_issues(self):
+        self.context.set_offline(True)
+        rows = ['id,note', 'first,"two\nlines"']
+        rows.extend(f"batch-{index:02d}," for index in range(1, 23))
+        rows.append("short")
+        self.choose("batch.csv", "\n".join(rows).encode("utf-8"))
+        expect(self.page.locator("#issue-count")).to_have_text("23")
+        self.page.locator("#issue-filter").select_option("blankCells")
+        expect(self.page.locator("#issue-summary")).to_have_text("显示第 1–20 条，共 22 条。")
+
+        self.page.get_by_role("button", name="下一页").click()
+        expect(self.page.locator("#issue-summary")).to_have_text("显示第 21–22 条，共 22 条。")
+        expect(self.page.locator("#issue-list li")).to_have_count(2)
+        self.page.locator("#issue-list summary").first.click()
+        expect(self.page.get_by_text("batch-21", exact=True)).to_be_visible()
+        expect(self.page.locator("#issue-list li").first).to_contain_text("第 24 行")
+
+        with self.page.expect_download() as pending:
+            self.page.get_by_role("button", name="下载筛选结果 CSV").click()
+        self.assertEqual(pending.value.suggested_filename, "batch-issues.csv")
+        with pending.value.path().open(encoding="utf-8-sig", newline="") as stream:
+            filtered = list(csv.DictReader(stream))
+        self.assertEqual(len(filtered), 22)
+        self.assertEqual(filtered[0]["源文件行号"], "4")
+        self.assertEqual(filtered[-1]["源文件行号"], "25")
+        self.assertTrue(all(issue["涉及列"] == "2" for issue in filtered))
+
+        self.page.locator("#issue-filter").select_option("all")
+        expect(self.page.locator("#issue-summary")).to_have_text("显示第 1–20 条，共 23 条。")
+        with self.page.expect_download() as pending:
+            self.page.get_by_role("button", name="下载问题 CSV").click()
+        with pending.value.path().open(encoding="utf-8-sig", newline="") as stream:
+            all_issues = list(csv.DictReader(stream))
+        self.assertEqual(len(all_issues), 23)
+        self.assertEqual(all_issues[-1]["源文件行号"], "26")
+        self.assertEqual(all_issues[-1]["应有列数"], "2")
+        self.assertEqual(all_issues[-1]["实际列数"], "1")
 
 
 if __name__ == "__main__":

@@ -59,6 +59,42 @@ test("issue details and preview are bounded while counts cover every row", () =>
   assert.deepEqual(csv.inspect("\n1,2", ",").issues, [{ line: 1, code: "missingHeader" }]);
 });
 
+test("pages matching issues and includes the affected cells of a wide record", () => {
+  const headings = Array.from({ length: 15 }, (_, index) => "col" + (index + 1)).join(",");
+  const values = Array.from({ length: 15 }, (_, index) => index < 14 ? "value " + index : "").join(",");
+  const data = headings + '\r\n' + values + '\r\n' + 'short,"first\r\nsecond"\r\n' + (values + '\r\n').repeat(21);
+  const report = csv.inspect(data, ",");
+  assert.deepEqual(report.issueCounts, { blankCells: 22, rowWidth: 1 });
+  assert.equal(report.issues.length, csv.issuePageSize);
+  assert.deepEqual(report.issues[0].record.columns, [1, 2, 3, 4, 5, 6, 7, 8, 9, 15]);
+  assert.equal(report.issues[0].record.cells.at(-1), "");
+  assert.deepEqual(csv.issuePage(data, ",", "rowWidth", 0).map(({ line, actual }) => [line, actual]), [[3, 2]]);
+  assert.deepEqual(csv.issuePage(data, ",", "blankCells", 20).map(({ line }) => line), [24, 25]);
+});
+
+test("exports every matching issue as UTF-8 CSV with full blank-column ranges", async () => {
+  const header = Array.from({ length: 25 }, (_, index) => "col" + (index + 1)).join(",");
+  const row = "=1+1" + ",".repeat(24);
+  const data = header + "\n" + (row + "\n").repeat(24) + "short\n";
+  const labels = {
+    headings: ["行号", "问题类型", "涉及列", "应有列数", "实际列数"],
+    names: { blankCells: "单元格为空", rowWidth: '列数有误，"请查看"' },
+  };
+  const report = csv.issueReport(data, ",", "all", labels);
+  const bytes = new Uint8Array(await report.arrayBuffer());
+  assert.deepEqual(Array.from(bytes.slice(0, 3)), [0xef, 0xbb, 0xbf]);
+  const lines = Array.from(csv.records(new TextDecoder().decode(bytes), ","), ({ cells }) => cells);
+  assert.equal(lines.length, 26);
+  assert.deepEqual(lines[0], labels.headings);
+  assert.deepEqual(lines[1], ["2", "单元格为空", "2–25", "", ""]);
+  assert.deepEqual(lines.at(-1), ["26", labels.names.rowWidth, "", "25", "1"]);
+  assert.ok(!lines.flat().includes("=1+1"));
+
+  const filtered = csv.issueReport(data, ",", "rowWidth", labels);
+  const filteredRows = Array.from(csv.records(await filtered.text(), ","), ({ cells }) => cells);
+  assert.deepEqual(filteredRows, [labels.headings, lines.at(-1)]);
+});
+
 async function storedZipEntries(blob) {
   const zip = Buffer.from(await blob.arrayBuffer());
   const entries = new Map();

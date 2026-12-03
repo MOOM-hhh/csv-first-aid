@@ -10,6 +10,8 @@ Check CSV exports for missing values, uneven rows, and missing or repeated colum
 2. Open `web/index.html` in a current browser, then choose or drop a CSV or TSV. You can also try the built-in example.
 3. Check the preview and issue line numbers. Use **Download Excel** to save the result as an `.xlsx` file.
 
+Under **Issues**, filter by issue type and page through the results. Expand a line to see a preview of its source record. **Download issue CSV** saves all issues, or all matches when a type is selected. The report contains source line numbers, issue types, affected columns, and column counts. Reports use UTF-8 with a byte order mark and can be up to 64 MiB.
+
 The browser version runs offline. It detects common separators and reads UTF-8 and UTF-16 with a byte order mark automatically. If the preview looks wrong, select the separator or encoding manually. GB18030/GBK, Big5, Shift_JIS, and Windows-1252 are available.
 
 Excel receives each nonempty cell as text. This retains leading zeros, long IDs, dates as written, and values that look like formulas. Rows and cells are kept in their source order. The browser accepts files up to 10 MiB. Export also follows [Excel’s worksheet limits](https://support.microsoft.com/en-us/excel/excel-specifications-and-limits) and has a 64 MiB worksheet size limit.

@@ -12,16 +12,22 @@ function runCsvWorker(createReader, createWriter) {
         const { text, encoding } = csv.decode(await data.file.arrayBuffer(), data.encoding);
         const separator = data.separator === "auto" ? csv.guessSeparator(text) : data.separator;
         const report = csv.inspect(text, separator);
-        source = report.hasHeader ? { text, separator } : undefined;
-        self.postMessage({ type: "report", report, encoding, separator });
-      } else if (data.action === "export" && source) {
-        const workbook = writeWorkbook(csv.records(source.text, source.separator));
-        self.postMessage({ type: "workbook", workbook });
+        source = { text, separator, hasHeader: report.hasHeader };
+        self.postMessage({ type: "report", report, encoding, separator, pageSize: csv.issuePageSize });
+      } else if (data.action === "issue-page" && source) {
+        const issues = csv.issuePage(source.text, source.separator, data.filter, data.offset);
+        self.postMessage({ type: "issue-page", request: data.request, issues });
+      } else if (data.action === "issue-report" && source) {
+        const blob = csv.issueReport(source.text, source.separator, data.filter, data.labels);
+        self.postMessage({ type: "download", action: data.action, blob });
+      } else if (data.action === "export" && source?.hasHeader) {
+        const blob = writeWorkbook(csv.records(source.text, source.separator));
+        self.postMessage({ type: "download", action: data.action, blob });
       }
     } catch (error) {
-      const fallback = data.action === "inspect" ? "readError" : "exportError";
-      const code = typeof error?.code === "string" ? error.code : fallback;
-      self.postMessage({ type: "error", action: data.action, code, details: error?.details });
+      const fallbacks = { inspect: "readError", export: "exportError", "issue-report": "issueReportError" };
+      const code = typeof error?.code === "string" ? error.code : fallbacks[data.action];
+      self.postMessage({ type: "error", action: data.action, request: data.request, code, details: error?.details });
     }
   };
 }
@@ -32,6 +38,8 @@ function runCsvWorker(createReader, createWriter) {
   const separatorSelect = byId("separator");
   const resultSection = byId("results");
   const exportButton = byId("export");
+  const issueFilter = byId("issue-filter");
+  const issueDownload = byId("download-issues");
   const fileInput = byId("file-input");
   const dropZone = byId("drop-zone");
   const selectedName = byId("file-name");
@@ -51,7 +59,9 @@ function runCsvWorker(createReader, createWriter) {
   let workerUrl;
   let worker;
   let currentReport;
-  let exporting = false;
+  let issueView;
+  let issueRequest = 0;
+  let exportAction;
   const messages = {};
 
   function t(key, values) {
@@ -123,6 +133,84 @@ function runCsvWorker(createReader, createWriter) {
     }
   }
 
+  function updateDownloadControls() {
+    const report = currentReport?.report;
+    exportButton.disabled = !worker || !report?.hasHeader || Boolean(exportAction);
+    issueDownload.disabled = !worker || !report?.issueCount || Boolean(exportAction) || issueView.loading;
+  }
+
+  function renderIssueRecord(record) {
+    const block = document.createElement("div");
+    block.className = "issue-record";
+    if (record.cells.length) {
+      const fields = document.createElement("dl");
+      record.cells.forEach((value, index) => {
+        const title = document.createElement("dt");
+        title.textContent = t("recordColumn", { column: record.columns[index] });
+        const cell = document.createElement("dd");
+        cell.textContent = value.trim() ? value : t("emptyCell");
+        fields.append(title, cell);
+      });
+      block.append(fields);
+    }
+
+    const hints = [];
+    if (!record.cells.length) hints.push(t("emptyRecord"));
+    if (record.totalColumns > record.cells.length) {
+      hints.push(t("recordWidth", { shown: record.cells.length, total: record.totalColumns }));
+    }
+    if (record.croppedValues) hints.push(t("previewText"));
+    if (hints.length) {
+      const note = document.createElement("p");
+      note.className = "muted";
+      note.textContent = hints.join(" ");
+      block.append(note);
+    }
+    return block;
+  }
+
+  function filteredCount() {
+    const report = currentReport.report;
+    return issueView.filter === "all" ? report.issueCount : report.issueCounts[issueView.filter];
+  }
+
+  function renderIssues(number = new Intl.NumberFormat(language)) {
+    const { report, pageSize } = currentReport;
+    const { issues, offset, loading, error } = issueView;
+    issueDownload.textContent = t(issueView.filter === "all" ? "downloadIssues" : "downloadFilteredIssues");
+    const list = byId("issue-list");
+    list.replaceChildren();
+    list.hidden = !issues.length;
+    for (const issue of issues) {
+      const item = document.createElement("li");
+      const line = document.createElement("strong");
+      line.textContent = t("line", { line: number.format(issue.line) });
+      const description = document.createTextNode(t(issue.code, issue));
+      if (issue.record) {
+        const details = document.createElement("details");
+        const summary = document.createElement("summary");
+        summary.append(line, description);
+        details.append(summary, renderIssueRecord(issue.record));
+        item.append(details);
+      } else item.append(line, description);
+      list.append(item);
+    }
+
+    const total = filteredCount();
+    byId("issue-pages").hidden = total <= pageSize;
+    byId("issue-prev").disabled = !worker || loading || offset === 0;
+    byId("issue-next").disabled = !worker || loading || offset + pageSize >= total;
+    let summary = "";
+    if (loading) summary = t("issueLoading");
+    else if (error) summary = t("issuePageError");
+    else if (!report.issueCount) summary = t("noIssues");
+    else if (total > pageSize) summary = t("issueRange", {
+      first: number.format(offset + 1), last: number.format(offset + issues.length), total: number.format(total),
+    });
+    byId("issue-summary").textContent = summary;
+    updateDownloadControls();
+  }
+
   function renderReport() {
     const { report, encoding, separator } = currentReport;
     const number = new Intl.NumberFormat(language);
@@ -133,27 +221,17 @@ function runCsvWorker(createReader, createWriter) {
     byId("columns").textContent = number.format(report.columns);
     byId("issue-count").textContent = number.format(report.issueCount);
     byId("issue-count").classList.toggle("has-issues", report.issueCount > 0);
-    exportButton.disabled = !report.hasHeader || !worker || exporting;
     byId("export-hint").hidden = !report.hasHeader;
     renderPreview(report, number);
 
-    const issueList = byId("issue-list");
-    issueList.replaceChildren();
-    issueList.hidden = !report.issues.length;
-    for (const issue of report.issues) {
-      const item = document.createElement("li");
-      const line = document.createElement("strong");
-      line.textContent = t("line", { line: number.format(issue.line) });
-      item.append(line, document.createTextNode(t(issue.code, issue)));
-      issueList.append(item);
-    }
-
-    let summary = "";
-    if (!report.issueCount) summary = t("noIssues");
-    else if (report.issueCount > report.issues.length) {
-      summary = t("omitted", { shown: number.format(report.issues.length), total: number.format(report.issueCount) });
-    }
-    byId("issue-summary").textContent = summary;
+    byId("issue-tools").hidden = !report.issueCount;
+    const names = browserMessages[language].issueNames;
+    const options = [["all", report.issueCount], ...Object.entries(report.issueCounts)];
+    issueFilter.replaceChildren(...options.map(([code, count]) => (
+      new Option(names[code] + " (" + number.format(count) + ")", code)
+    )));
+    issueFilter.value = issueView.filter;
+    renderIssues(number);
   }
 
   function localize() {
@@ -164,14 +242,15 @@ function runCsvWorker(createReader, createWriter) {
     if (currentReport) renderReport();
     renderMessage("status");
     renderMessage("export-status");
+    renderMessage("issue-export-status");
   }
 
-  function download(workbook) {
-    const url = URL.createObjectURL(workbook);
+  function download(blob, suffix) {
+    const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     const name = file.name.replace(/\.[^.]+$/, "").trim() || "data";
     link.href = url;
-    link.download = `${name}.xlsx`;
+    link.download = name + suffix;
     document.body.append(link);
     link.click();
     link.remove();
@@ -179,14 +258,23 @@ function runCsvWorker(createReader, createWriter) {
   }
 
   function finishExport(message) {
-    exporting = false;
-    exportButton.disabled = false;
-    if (message.type === "workbook") {
-      download(message.workbook);
-      setMessage("export-status", "exported");
+    const issueReport = message.action === "issue-report";
+    const status = issueReport ? "issue-export-status" : "export-status";
+    exportAction = undefined;
+    updateDownloadControls();
+    if (message.type === "download") {
+      download(message.blob, issueReport ? "-issues.csv" : ".xlsx");
+      setMessage(status, issueReport ? "issueExported" : "exported");
     } else {
-      setMessage("export-status", message.code, message.details, "error");
+      setMessage(status, message.code, message.details, "error");
     }
+  }
+
+  function showIssuePage(filter, offset) {
+    if (!worker) return;
+    issueView = { filter, offset, issues: [], loading: true };
+    renderIssues();
+    worker.postMessage({ action: "issue-page", filter, offset, request: ++issueRequest });
   }
 
   function inspect() {
@@ -194,9 +282,11 @@ function runCsvWorker(createReader, createWriter) {
     worker?.terminate();
     worker = undefined;
     currentReport = undefined;
-    exporting = false;
+    issueView = undefined;
+    exportAction = undefined;
     resultSection.hidden = true;
     setMessage("export-status");
+    setMessage("issue-export-status");
     setMessage("status", "checking");
 
     try {
@@ -211,20 +301,35 @@ function runCsvWorker(createReader, createWriter) {
         if (active !== worker) return;
         if (data.type === "report") {
           currentReport = data;
+          issueView = { filter: "all", offset: 0, issues: data.report.issues, loading: false };
           renderReport();
           resultSection.hidden = false;
           setMessage("status", "checked", { rows: data.report.rows, issues: data.report.issueCount }, "visually-hidden");
-        } else if (data.action === "export" || data.type === "workbook") finishExport(data);
+        } else if (data.action === "export" || data.action === "issue-report") finishExport(data);
+        else if (data.type === "issue-page" || data.action === "issue-page") {
+          if (data.request !== issueRequest) return;
+          issueView.issues = data.issues ?? [];
+          issueView.loading = false;
+          issueView.error = data.type === "error";
+          renderIssues();
+        }
         else setMessage("status", data.code, data.details, "error");
       });
       active.addEventListener("error", () => {
         if (active !== worker) return;
         worker.terminate();
         worker = undefined;
-        if (exporting) {
-          exporting = false;
-          setMessage("export-status", "exportWorkerError", {}, "error");
-        } else setMessage("status", "readError", {}, "error");
+        if (exportAction) {
+          const reportExport = exportAction === "issue-report";
+          const status = reportExport ? "issue-export-status" : "export-status";
+          setMessage(status, "exportWorkerError", {}, "error");
+          exportAction = undefined;
+        } else if (!issueView?.loading) setMessage("status", "readError", {}, "error");
+        if (currentReport) {
+          issueView.error = issueView.loading;
+          issueView.loading = false;
+          renderIssues();
+        }
       });
       active.postMessage({
         action: "inspect", file, encoding: encodingSelect.value,
@@ -278,11 +383,24 @@ function runCsvWorker(createReader, createWriter) {
   }
 
   exportButton.addEventListener("click", () => {
-    if (!worker || !currentReport?.report.hasHeader || exporting) return;
-    exporting = true;
-    exportButton.disabled = true;
+    if (!worker || !currentReport?.report.hasHeader || exportAction) return;
+    exportAction = "export";
+    updateDownloadControls();
     setMessage("export-status", "exporting");
     worker.postMessage({ action: "export" });
+  });
+  issueFilter.addEventListener("change", () => showIssuePage(issueFilter.value, 0));
+  byId("issue-prev").addEventListener("click", () => showIssuePage(issueView.filter, issueView.offset - currentReport.pageSize));
+  byId("issue-next").addEventListener("click", () => showIssuePage(issueView.filter, issueView.offset + currentReport.pageSize));
+  issueDownload.addEventListener("click", () => {
+    if (!worker || !currentReport?.report.issueCount || exportAction || issueView.loading) return;
+    exportAction = "issue-report";
+    updateDownloadControls();
+    setMessage("issue-export-status", "issueExporting");
+    const headings = ["sourceLine", "issueType", "affectedColumns", "expectedColumns", "actualColumns"].map((key) => t(key));
+    worker.postMessage({
+      action: "issue-report", filter: issueView.filter, labels: { headings, names: browserMessages[language].issueNames },
+    });
   });
   languageButton.addEventListener("click", () => {
     language = language === "en" ? "zh-CN" : "en";

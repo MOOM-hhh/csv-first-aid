@@ -84,6 +84,18 @@ td.missing { color: var(--muted); }
 .issue-list li { padding: .55rem 0; overflow-wrap: anywhere; font-size: .93rem; }
 .issue-list li + li { border-top: 1px solid var(--border); }
 .issue-list strong { display: block; color: var(--danger); font-weight: 680; font-size: .85rem; }
+.issue-tools, .issue-pages { display: flex; align-items: center; flex-wrap: wrap; gap: .45rem; margin-top: .65rem; }
+.issue-tools label { flex-basis: 100%; font-size: .85rem; font-weight: 620; }
+.issue-tools select { flex: 1 1 9rem; min-width: 0; }
+.issue-tools button, .issue-pages button { font-size: .85rem; }
+.issue-list summary { cursor: pointer; }
+.issue-list summary:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
+.issue-list summary strong { display: inline; margin-inline-end: .35rem; }
+.issue-record { margin-top: .4rem; padding: .5rem .7rem; background: #f7faf8; border-radius: .4rem; }
+.issue-record dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .25rem .65rem; font-size: .85rem; }
+.issue-record dt { color: var(--muted); }
+.issue-record dd { white-space: pre-wrap; overflow-wrap: anywhere; }
+.issue-record p:not(:first-child) { margin-top: .3rem; }
 
 @media (max-width: 44rem) {
   .layout { width: calc(100% - 1.75rem); }

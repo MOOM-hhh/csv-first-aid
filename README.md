@@ -54,4 +54,6 @@ python csvcheck.py export.tsv --delimiter tab --json --max-issues 10
 
 Run the command-line tests with `python -m unittest discover -s tests -v` and the browser logic tests with `node --test tests/test_browser.cjs` (Node.js 18+).
 
+The browser smoke tests use an installed copy of Chrome and a loopback server. Install the test dependencies with `python -m pip install -r tests/requirements-browser.txt`, then run `python tests/browser_smoke.py`. Set `CSV_FIRST_AID_TEST_BROWSER` to `msedge` to test in Microsoft Edge.
+
 Released under the [MIT License](LICENSE).

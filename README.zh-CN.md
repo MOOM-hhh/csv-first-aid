@@ -54,4 +54,6 @@ python csvcheck.py export.tsv --delimiter tab --json --max-issues 10
 
 运行 `python -m unittest discover -s tests -v` 可验证命令行功能，运行 `node --test tests/test_browser.cjs` 可验证浏览器版逻辑（需要 Node.js 18 或更新版本）。
 
+端到端测试使用已安装的 Chrome 和本机测试服务器。先运行 `python -m pip install -r tests/requirements-browser.txt` 安装测试依赖，再运行 `python tests/browser_smoke.py`。将环境变量 `CSV_FIRST_AID_TEST_BROWSER` 设为 `msedge` 即可改用 Microsoft Edge。
+
 本项目采用 [MIT 许可证](LICENSE)。
